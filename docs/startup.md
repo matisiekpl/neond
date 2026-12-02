@@ -31,38 +31,37 @@ example in the README uses `start_period: 5m` for exactly this reason.
 ## The lockfile
 
 neond is a **single-writer system**. Only one neond process is allowed to use
-a given data directory at a time. This is enforced with a lockfile:
+a given data directory at a time. This is enforced with a lease:
 
-- A lockfile is created inside the data directory at boot.
-- If S3 is configured, a matching lock object is also created in the bucket
-  under `control-plane/.lock`.
-- Both locks are removed during a clean shutdown.
+- neond holds an exclusive `flock` on the `.lock` file inside the data
+  directory. The kernel releases it when the process exits, including after
+  `kill -9` or power loss. The file itself stays on disk and blocks nothing.
+- If S3 is configured, neond also holds the `control-plane/.lock` object in
+  the bucket and rewrites it every 60 seconds.
+- A clean shutdown releases both.
 
-If you start a second container against the same data directory or the same
-S3 bucket, the second one refuses to boot with a clear `lease already held`
-error. This is intentional — running two neond instances against the same
-data corrupts it.
+A second container started against the same data directory or the same S3
+bucket refuses to boot with a `lease already held` error. Running two neond
+instances against the same data corrupts it.
 
-### When the lockfile goes stale
+### After a hard kill
 
-If neond is killed hard (host crash, OOM kill, `docker kill`, `kill -9`,
-power loss) the lockfile is **not** cleaned up. On the next start you will
-see a lease error even though no neond is running.
+After a host crash, OOM kill, `docker kill`, `kill -9` or power loss, the
+local lock is free as soon as the process is gone.
 
-There is no automatic recovery. You have to clear it manually.
+The S3 lease object stays in the bucket. On the next start neond watches it
+for 5 minutes. If nobody renews it in that time, neond takes it over and
+boots. If it is renewed, another instance is alive and neond refuses to boot.
 
-> **Warning:** Only do this when you are certain no other neond instance is
-> running against this data directory or S3 bucket. Removing the lockfile
-> while another instance is alive will corrupt the data.
+If another instance takes the S3 lease over while neond is running (for
+example after neond lost access to S3 for longer than 4 minutes), neond
+shuts itself down.
 
-To recover:
-
-1. Confirm no neond process is running. Check `docker ps` on every host that
-   might be pointed at this data directory or bucket.
-2. Delete the lockfile inside the data directory.
-3. If S3 is configured, also delete the `control-plane/.lock` object from
-   the bucket.
-4. Start neond again.
+Every renewal overwrites the lease object, which is one PUT request per
+minute. On a bucket with versioning enabled each renewal also leaves a
+noncurrent version behind. A lifecycle rule with
+`NoncurrentVersionExpiration` on the `control-plane/.lock` prefix removes
+them.
 
 ## Warnings
 

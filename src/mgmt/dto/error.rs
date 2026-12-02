@@ -369,14 +369,14 @@ impl fmt::Display for AppError {
             AppError::LeaseAlreadyHeldLocally { path } => {
                 write!(
                     f,
-                    "Daemon lease already held locally. If you are sure that no other neond is running, remove the lock file manually: rm {}",
+                    "Daemon lease already held locally: another neond process is running with this data directory ({})",
                     path
                 )
             }
             AppError::LeaseAlreadyHeldRemotely { uri } => {
                 write!(
                     f,
-                    "Daemon lease already held remotely. If you are sure that no other neond is running, remove the S3 object manually: aws s3 rm {}",
+                    "Daemon lease already held remotely: another neond process is renewing the lease at {}",
                     uri
                 )
             }
