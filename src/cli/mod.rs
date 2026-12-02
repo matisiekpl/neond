@@ -60,12 +60,12 @@ pub async fn run() -> Result<()> {
         },
     })?;
 
-    let result = run_with_lease(config).await;
+    let result = run_with_lease(config, lease.lost_token()).await;
     lease.release().await;
     result
 }
 
-async fn run_with_lease(config: Config) -> Result<()> {
+async fn run_with_lease(config: Config, lease_lost: CancellationToken) -> Result<()> {
     let shutdown_token = CancellationToken::new();
 
     let backup_service = Arc::new(
@@ -144,6 +144,21 @@ async fn run_with_lease(config: Config) -> Result<()> {
     .map_err(|error| AppError::ApplicationStartupFailed {
         reason: format!("ctrlc handler: {}", error),
     })?;
+
+    let lease_daemon_service = Arc::clone(services.daemon());
+    tokio::spawn(async move {
+        lease_lost.cancelled().await;
+        tracing::error!("Daemon lease lost, shutting down");
+        match lease_daemon_service.request_shutdown(false).await {
+            Ok(()) => {}
+            Err(AppError::Conflict(reason)) => {
+                tracing::info!("Lease-triggered shutdown ignored: {}", reason);
+            }
+            Err(error) => {
+                tracing::error!("Lease-triggered shutdown failed: {}", error);
+            }
+        }
+    });
 
     services.import().reconcile_interrupted().await;
     services.export().reconcile_on_start().await;

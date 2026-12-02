@@ -107,7 +107,7 @@ persisted to `<daemon_directory>/installation_id`.
 - **Healthcheck endpoint**: `GET /api/auth/setup` returns 200 once the API is
   ready. Use it in your compose / Kubernetes config.
 - **Graceful shutdown**: `SIGTERM` triggers a final checkpoint, a last backup
-  to S3 (if configured), and lockfile release. Give this at least
+  to S3 (if configured), and lease release. Give this at least
   `stop_grace_period: 1h` on a real deployment.
 - **First boot**: takes longer than subsequent boots — embedded Postgres
   instances need to be initialised. The `5m` `start_period` in the

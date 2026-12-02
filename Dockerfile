@@ -4,6 +4,7 @@ ARG BUILD_TYPE=release
 FROM node:lts AS web
 WORKDIR /web
 COPY web .
+RUN npm install -g yarn@1.22.22
 RUN yarn config set network-timeout 300000
 RUN yarn
 RUN yarn build
