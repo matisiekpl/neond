@@ -184,9 +184,12 @@ async fn acquire_s3_lock(
             });
         }
 
-        let Some(observed_etag) = head_lease_etag(&client, &bucket).await? else {
+        let Some((observed_etag, owned)) = read_lease(&client, &bucket, instance_id).await? else {
             continue;
         };
+        if owned {
+            break observed_etag;
+        }
         tracing::warn!(
             "Daemon lease s3://{}/{} is held, waiting {}s to see whether it is renewed",
             bucket,
@@ -194,7 +197,7 @@ async fn acquire_s3_lock(
             LEASE_TTL.as_secs()
         );
         tokio::time::sleep(LEASE_TTL).await;
-        let Some(current_etag) = head_lease_etag(&client, &bucket).await? else {
+        let Some((current_etag, _)) = read_lease(&client, &bucket, instance_id).await? else {
             continue;
         };
         if current_etag != observed_etag {
@@ -221,7 +224,10 @@ async fn acquire_s3_lock(
             }
             Err(error) if response_status(&error) == Some(404) => continue,
             Err(error) if matches!(response_status(&error), Some(409) | Some(412)) => {
-                return Err(already_held());
+                match read_lease(&client, &bucket, instance_id).await? {
+                    Some((owned_etag, true)) => break owned_etag,
+                    _ => return Err(already_held()),
+                }
             }
             Err(error) => {
                 return Err(LeaseError::S3Error {
@@ -288,13 +294,27 @@ async fn run_heartbeat(
                 ),
             },
             Err(error) if matches!(response_status(&error), Some(404) | Some(412)) => {
-                tracing::error!(
-                    "Daemon lease s3://{}/{} was taken over by another neond process",
-                    bucket,
-                    LEASE_KEY
-                );
-                lost.cancel();
-                return;
+                match read_lease(&client, &bucket, instance_id).await {
+                    Ok(Some((owned_etag, true))) => {
+                        *etag.lock().unwrap() = owned_etag;
+                        last_renewed = Instant::now();
+                    }
+                    Ok(_) => {
+                        tracing::error!(
+                            "Daemon lease s3://{}/{} was taken over by another neond process",
+                            bucket,
+                            LEASE_KEY
+                        );
+                        lost.cancel();
+                        return;
+                    }
+                    Err(error) => tracing::warn!(
+                        "Failed to verify daemon lease s3://{}/{}: {}",
+                        bucket,
+                        LEASE_KEY,
+                        error
+                    ),
+                }
             }
             Err(error) => tracing::warn!(
                 "Failed to renew daemon lease s3://{}/{}: {}",
@@ -335,15 +355,29 @@ fn required_etag(etag: Option<&str>) -> Result<String, LeaseError> {
     })
 }
 
-async fn head_lease_etag(
+async fn read_lease(
     client: &aws_sdk_s3::Client,
     bucket: &str,
-) -> Result<Option<String>, LeaseError> {
-    match client.head_object().bucket(bucket).key(LEASE_KEY).send().await {
-        Ok(output) => required_etag(output.e_tag()).map(Some),
-        Err(error) if response_status(&error) == Some(404) => Ok(None),
-        Err(error) => Err(LeaseError::S3Error {
+    instance_id: Uuid,
+) -> Result<Option<(String, bool)>, LeaseError> {
+    let output = match client.get_object().bucket(bucket).key(LEASE_KEY).send().await {
+        Ok(output) => output,
+        Err(error) if response_status(&error) == Some(404) => return Ok(None),
+        Err(error) => {
+            return Err(LeaseError::S3Error {
+                reason: error.to_string(),
+            });
+        }
+    };
+    let etag = required_etag(output.e_tag())?;
+    let body = output
+        .body
+        .collect()
+        .await
+        .map_err(|error| LeaseError::S3Error {
             reason: error.to_string(),
-        }),
-    }
+        })?
+        .into_bytes();
+    let owned = body.starts_with(format!("{}:", instance_id).as_bytes());
+    Ok(Some((etag, owned)))
 }
