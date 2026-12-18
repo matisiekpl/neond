@@ -74,6 +74,13 @@ pub fn safekeeper_wal_segments(project_id: &str, timeline_id: &str) -> usize {
         .count()
 }
 
+pub fn is_postgres_running(timeline_id: &str) -> bool {
+    let output = compose(&["exec", "-T", "neond", "sh", "-c", "cat /proc/[0-9]*/cmdline"]);
+    let command_lines = String::from_utf8_lossy(&output.stdout);
+    assert!(command_lines.contains("neond"), "failed to list processes in the container");
+    command_lines.contains(&format!("-D\0/tmp/compute_{timeline_id}_"))
+}
+
 pub fn pg_tool_in_container(pg_version: &str, tool: &str, arguments: &[&str], input: &[u8]) -> std::process::Output {
     let install = format!("/usr/local/share/neon/pg_install/{pg_version}");
     let mut child = Command::new("docker")
