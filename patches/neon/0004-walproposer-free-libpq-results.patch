@@ -1,0 +1,25 @@
+diff --git a/pgxn/neon/walproposer_pg.c b/pgxn/neon/walproposer_pg.c
+index 47b5ec5..d3e3da1 100644
+--- a/pgxn/neon/walproposer_pg.c
++++ b/pgxn/neon/walproposer_pg.c
+@@ -1207,6 +1207,8 @@ libpqwp_get_query_result(WalProposerConn *conn)
+ 			return_val = WP_EXEC_FAILED;	/* keep the compiler quiet */
+ 	}
+ 
++	PQclear(result);
++
+ 	if (unexpected_success)
+ 		wpg_log(WARNING, "[libpqwalproposer] Unexpected successful %s", unexpected_success);
+ 
+@@ -1284,7 +1286,10 @@ libpqwp_async_read(WalProposerConn *conn, char **buf, int *amount)
+ 				 * We can check PQgetResult to make sure that the server
+ 				 * failed; it'll always result in PGRES_FATAL_ERROR
+ 				 */
+-				ExecStatusType status = PQresultStatus(PQgetResult(conn->pg_conn));
++				PGresult   *result = PQgetResult(conn->pg_conn);
++				ExecStatusType status = PQresultStatus(result);
++
++				PQclear(result);
+ 
+ 				if (status != PGRES_FATAL_ERROR)
+ 					wpg_log(FATAL, "unexpected result status %d after failed PQgetCopyData", status);

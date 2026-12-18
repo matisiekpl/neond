@@ -1,6 +1,8 @@
 #[path = "e2e/common.rs"]
 mod common;
 
+#[path = "e2e/branch_delete.rs"]
+mod branch_delete;
 #[path = "e2e/branch_export.rs"]
 mod branch_export;
 #[path = "e2e/branch_recovery.rs"]

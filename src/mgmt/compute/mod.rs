@@ -23,10 +23,13 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::str::FromStr;
+use std::time::Duration;
 use tempfile::TempDir;
 
 use crate::mgmt::service::logs::{LogChannel, LogStream, LogsService};
 use crate::utils::death;
+#[cfg(unix)]
+use crate::utils::process_group;
 use crate::utils::stdout::wait_for_output_timeout;
 
 use crate::mgmt::model::branch::Branch;
@@ -252,6 +255,10 @@ impl ComputeEndpoint {
                 self.branch.timeline_id,
                 e
             );
+            #[cfg(unix)]
+            unsafe {
+                libc::killpg(pid as i32, libc::SIGKILL);
+            }
             child.kill().ok();
             child.wait().ok();
             self.status = ComputeEndpointStatus::Failed;
@@ -509,15 +516,12 @@ impl ComputeEndpoint {
                         std::io::Error::last_os_error()
                     );
                 }
+                let mut compute_ctl_exited = false;
                 for _ in 0..50 {
                     match child.try_wait() {
                         Ok(Some(_)) => {
-                            self.status = ComputeEndpointStatus::Stopped;
-                            tracing::info!(
-                                "Compute endpoint {} stopped gracefully",
-                                self.branch.timeline_id
-                            );
-                            return Ok(());
+                            compute_ctl_exited = true;
+                            break;
                         }
                         Ok(None) => {
                             tokio::time::sleep(std::time::Duration::from_millis(100)).await
@@ -532,13 +536,17 @@ impl ComputeEndpoint {
                         }
                     }
                 }
-                tracing::warn!(
-                    "Compute endpoint {} did not stop gracefully, sending SIGKILL",
-                    self.branch.timeline_id
-                );
+                if !compute_ctl_exited {
+                    tracing::warn!(
+                        "Compute endpoint {} did not stop gracefully, sending SIGKILL",
+                        self.branch.timeline_id
+                    );
+                }
             }
             child.kill().ok();
             child.wait().ok();
+            #[cfg(unix)]
+            self.stop_process_group(child.id() as i32).await;
         }
 
         self.status = ComputeEndpointStatus::Stopped;
@@ -546,6 +554,23 @@ impl ComputeEndpoint {
         self.metrics_port = None;
         tracing::info!("Compute endpoint {} stopped", self.branch.timeline_id);
         Ok(())
+    }
+
+    #[cfg(unix)]
+    async fn stop_process_group(&self, process_group_id: i32) {
+        for (timeout_seconds, signal) in [(30, libc::SIGQUIT), (10, libc::SIGKILL)] {
+            if process_group::wait_for_exit(process_group_id, Duration::from_secs(timeout_seconds)).await {
+                return;
+            }
+            tracing::warn!(
+                "Postgres of compute endpoint {} is still running after {} seconds, sending signal {}",
+                self.branch.timeline_id,
+                timeout_seconds,
+                signal
+            );
+            unsafe { libc::killpg(process_group_id, signal) };
+        }
+        process_group::wait_for_exit(process_group_id, Duration::from_secs(5)).await;
     }
 
     pub fn get_status(&self) -> ComputeEndpointStatus {
