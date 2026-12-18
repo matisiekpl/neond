@@ -115,3 +115,27 @@ apply this patch (resolve conflicts), regenerate it with
 `git -C neon diff -- pageserver/ > patches/neon/0003-gc-compaction-drop-history-below-base-image.patch`,
 then reset `neon/` and check that `./patches/apply-neon-patches.sh neon` applies
 the whole stack.
+
+## 0004-walproposer-free-libpq-results.patch
+
+`pgxn/neon/walproposer_pg.c` (`libpqwp_get_query_result`, `libpqwp_async_read`).
+
+The WAL proposer reads the response to `START_WAL_PUSH` and the error that ends
+a copy stream with `PQgetResult`, and never calls `PQclear`. Every connection
+that the safekeeper rejects leaks two `PGresult` objects. Reconnects happen every
+second, so a compute whose timeline was deleted on the safekeeper grows by about
+8.6 MB an hour. On a production install one such process reached 2.1 GB in
+10 days.
+
+The patch:
+
+- frees the result in `libpqwp_get_query_result` once its status is known;
+- frees the result in `libpqwp_async_read` after the status check. The error text
+  is read with `PQerrorMessage` from the connection, so it stays available.
+
+`neon_walreader.c` uses the same two functions and is covered as well.
+
+Refreshing after a submodule bump: apply the patch in `neon/` (resolve
+conflicts), then regenerate it with
+`git -C neon diff -- pgxn/ > patches/neon/0004-walproposer-free-libpq-results.patch`
+and check that `./patches/apply-neon-patches.sh neon` reports it as applied.
