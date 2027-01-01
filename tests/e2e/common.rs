@@ -119,7 +119,8 @@ pub fn permissions_in_container(path: &str) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-pub fn restore_in_container(dump: &[u8], format: &str, pg_version: &str, endpoint: &Value) {
+pub async fn restore_in_container(dump: &[u8], format: &str, pg_version: &str, endpoint: &Value) {
+    drop(connect(endpoint).await);
     let port = endpoint_port(endpoint);
     let password = endpoint["password"].as_str().expect("password missing");
     let url = format!("postgresql://postgres:{password}@127.0.0.1:{port}/postgres");

@@ -149,7 +149,7 @@ async fn export_custom_format_roundtrips() {
     let target = api.create_branch(&organization_id, &project_id, "restored", None).await;
     let target_id = target["id"].as_str().unwrap().to_string();
     let target_endpoint = api.start_endpoint(&organization_id, &project_id, &target_id).await;
-    restore_in_container(&dump, "custom", "v17", &target_endpoint);
+    restore_in_container(&dump, "custom", "v17", &target_endpoint).await;
 
     let target_client = connect(&target_endpoint).await;
     assert_eq!(checksum(&target_client).await, expected_payload, "restored payload must match");
@@ -229,7 +229,7 @@ async fn export_plain_sql_with_stopped_endpoint() {
     let target = api.create_branch(&organization_id, &project_id, "restored", None).await;
     let target_id = target["id"].as_str().unwrap().to_string();
     let target_endpoint = api.start_endpoint(&organization_id, &project_id, &target_id).await;
-    restore_in_container(&dump, "plain", "v17", &target_endpoint);
+    restore_in_container(&dump, "plain", "v17", &target_endpoint).await;
 
     let target_client = connect(&target_endpoint).await;
     assert_eq!(checksum(&target_client).await, expected_payload, "restored payload must match");
@@ -353,7 +353,7 @@ async fn export_uses_pg_dump_matching_project_version() {
     let target = api.create_branch(&organization_id, &project_id, "restored", None).await;
     let target_id = target["id"].as_str().unwrap().to_string();
     let target_endpoint = api.start_endpoint(&organization_id, &project_id, &target_id).await;
-    restore_in_container(&dump, "custom", "v14", &target_endpoint);
+    restore_in_container(&dump, "custom", "v14", &target_endpoint).await;
     let target_client = connect(&target_endpoint).await;
     assert_eq!(checksum(&target_client).await, expected_payload, "restored payload must match");
 
