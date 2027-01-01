@@ -105,7 +105,22 @@ pub fn pg_tool_in_container(pg_version: &str, tool: &str, arguments: &[&str], in
     output
 }
 
-pub fn restore_in_container(dump: &[u8], format: &str, pg_version: &str, endpoint: &Value) {
+pub fn psql(connection: &str, sql: &str) -> std::process::Output {
+    pg_tool_in_container("v17", "psql", &["-X", "-A", "-t", "-w", "-d", connection, "-c", sql], b"")
+}
+
+pub fn permissions_in_container(path: &str) -> String {
+    let output = compose(&["exec", "-T", "neond", "stat", "-c", "%a", path]);
+    assert!(
+        output.status.success(),
+        "failed to read permissions of {path}:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+pub async fn restore_in_container(dump: &[u8], format: &str, pg_version: &str, endpoint: &Value) {
+    drop(connect(endpoint).await);
     let port = endpoint_port(endpoint);
     let password = endpoint["password"].as_str().expect("password missing");
     let url = format!("postgresql://postgres:{password}@127.0.0.1:{port}/postgres");
@@ -354,6 +369,24 @@ impl Api {
         self.expect_ok(self.client.get(format!(
             "{BASE_URL}/organizations/{organization_id}/projects/{project_id}/branches/{branch_id}/endpoint"
         )))
+        .await
+    }
+
+    pub async fn endpoint_metrics(&self, organization_id: &str, project_id: &str, branch_id: &str) -> Value {
+        self.expect_ok(self.client.get(format!(
+            "{BASE_URL}/organizations/{organization_id}/projects/{project_id}/branches/{branch_id}/endpoint/metrics"
+        )))
+        .await
+    }
+
+    pub async fn execute_sql(&self, organization_id: &str, project_id: &str, branch_id: &str, sql: &str) -> Value {
+        self.expect_ok(
+            self.client
+                .post(format!(
+                    "{BASE_URL}/organizations/{organization_id}/projects/{project_id}/branches/{branch_id}/sql"
+                ))
+                .json(&json!({ "sql": sql })),
+        )
         .await
     }
 

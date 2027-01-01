@@ -70,10 +70,27 @@ RUN if [ "$BUILD_TYPE" = "release" ]; then \
         CARGO_BUILD_JOBS=$JOBS BUILD_TYPE=$BUILD_TYPE cargo build --jobs $JOBS; \
     fi
 
+FROM server AS e2e-build
+ARG JOBS
+ARG BUILD_TYPE
+RUN if [ "$BUILD_TYPE" = "release" ]; then \
+        CARGO_BUILD_JOBS=$JOBS BUILD_TYPE=$BUILD_TYPE cargo test --jobs $JOBS --release --test e2e --no-run; \
+    else \
+        CARGO_BUILD_JOBS=$JOBS BUILD_TYPE=$BUILD_TYPE cargo test --jobs $JOBS --test e2e --no-run; \
+    fi
+RUN find target/${BUILD_TYPE}/deps -maxdepth 1 -type f -executable -name 'e2e-*' -exec cp {} /e2e \; && test -x /e2e
+
+FROM scratch AS e2e
+COPY --from=e2e-build /e2e /e2e
+
 FROM debian:bookworm-slim
 ARG BUILD_TYPE
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl pgbouncer libssl3 libpq5 libreadline8 libseccomp2 libcurl4 libicu72 zlib1g liblz4-1 libzstd1 libxml2 libkrb5-3 libuuid1 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libssl3 libpq5 libreadline8 libseccomp2 libcurl4 libicu72 zlib1g liblz4-1 libzstd1 libxml2 libkrb5-3 libuuid1 \
     libgeos-c1v5 libproj25 proj-data libjson-c5 libprotobuf-c1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/keyrings/pgdg.asc \
+    && echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends pgbouncer=1.26.2-1.pgdg12+1 \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 600 neond && useradd --system --uid 600 --gid 600 --create-home --home-dir /home/neond --shell /bin/bash neond
 COPY --from=server /neond/target/${BUILD_TYPE}/neond /usr/local/bin/neond

@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod settings;
 
 use base64::prelude::*;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -33,6 +35,7 @@ use crate::utils::process_group;
 use crate::utils::stdout::wait_for_output_timeout;
 
 use crate::mgmt::model::branch::Branch;
+use admin::AdminConnection;
 use settings::ComputeSettings;
 use crate::mgmt::model::project::PgVersion;
 use neon_control_plane::postgresql_conf::PostgresConf;
@@ -72,6 +75,7 @@ pub struct ComputeEndpoint {
     pid: Option<u32>,
     pgbouncer_pid: Option<u32>,
     compute_dir: TempDir,
+    socket_directory: TempDir,
     child: Option<Child>,
     pgbouncer_child: Option<Child>,
     status: ComputeEndpointStatus,
@@ -85,6 +89,7 @@ pub struct ComputeEndpointInfo {
     pub(crate) status: ComputeEndpointStatus,
     pub(crate) port: u16,
     pub(crate) pooler_port: Option<u16>,
+    pub(crate) admin_connection: AdminConnection,
 }
 
 impl ComputeEndpoint {
@@ -100,6 +105,14 @@ impl ComputeEndpoint {
             .map_err(|error| AppError::ComputeStartupFailed {
                 reason: error.to_string(),
             })?;
+        let socket_directory = tempfile::Builder::new()
+            .prefix("neond_")
+            .rand_bytes(16)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .map_err(|error| AppError::ComputeStartupFailed {
+                reason: format!("failed to create socket directory: {}", error),
+            })?;
 
         Ok(Self {
             config,
@@ -113,6 +126,7 @@ impl ComputeEndpoint {
             pid: None,
             pgbouncer_pid: None,
             compute_dir: pgdata_dir,
+            socket_directory,
             child: None,
             pgbouncer_child: None,
             status: ComputeEndpointStatus::Stopped,
@@ -167,7 +181,11 @@ impl ComputeEndpoint {
             .pg_install_directory
             .join(format!("{}/bin/postgres", self.pg_version));
 
-        let connection_string = format!("postgresql://cloud_admin@localhost:{}/postgres", port);
+        let connection_string = format!(
+            "postgresql://cloud_admin@{}:{}/postgres",
+            path_str(self.socket_directory.path())?.replace('/', "%2F"),
+            port
+        );
 
         let mut cmd = Command::new(&compute_ctl_binary);
         death::configure_death_signal(&mut cmd);
@@ -242,7 +260,7 @@ impl ComputeEndpoint {
 
         let result = wait_for_output_timeout(
             stderr,
-            "listening on IPv4 address",
+            "listening on Unix socket",
             true,
             true,
             Some(std::time::Duration::from_secs(50)),
@@ -334,7 +352,10 @@ impl ComputeEndpoint {
             .set("auth_type", "scram-sha-256")
             .set("auth_user", "postgres")
             .set("auth_file", path_str(&userlist_path)?)
-            .set("auth_query", "SELECT usename, passwd FROM pg_shadow WHERE usename=$1")
+            .set(
+                "auth_query",
+                "SELECT usename, passwd FROM pg_catalog.pg_shadow WHERE usename=$1 AND NOT usesuper AND passwd IS NOT NULL AND (valuntil IS NULL OR valuntil > now())",
+            )
             .set("pool_mode", "transaction")
             .set("max_client_conn", "1000")
             .set("default_pool_size", "20")
@@ -581,6 +602,13 @@ impl ComputeEndpoint {
         self.port.unwrap_or(0)
     }
 
+    pub fn get_admin_connection(&self) -> AdminConnection {
+        AdminConnection {
+            socket_directory: self.socket_directory.path().to_path_buf(),
+            port: self.get_port(),
+        }
+    }
+
     pub fn get_pid(&self) -> Option<u32> {
         self.pid
     }
@@ -670,7 +698,6 @@ impl ComputeEndpoint {
         )?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&server_key_path, fs::Permissions::from_mode(0o600))
                 .map_err(|error| cert_error("server.key_permissions", error.to_string()))?;
         }
@@ -776,6 +803,7 @@ impl ComputeEndpoint {
         conf.append("restart_after_crash", "off");
 
         conf.append("listen_addresses", "0.0.0.0");
+        conf.append("unix_socket_directories", path_str(self.socket_directory.path())?);
         conf.append("port", &self.port.unwrap_or(0).to_string());
         conf.append("shared_preload_libraries", "neon");
 
