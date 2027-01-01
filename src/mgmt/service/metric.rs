@@ -417,12 +417,9 @@ impl MetricService {
     }
 
     async fn connect_pg(&self, target: &MetricTarget) -> Option<tokio_postgres::Client> {
-        let connection_string = format!(
-            "host=127.0.0.1 port={} user=cloud_admin dbname=postgres application_name=neond-metrics",
-            target.pg_port
-        );
-        let connect_future =
-            tokio_postgres::connect(&connection_string, tokio_postgres::NoTls);
+        let mut config = target.admin_connection.config("postgres");
+        config.application_name("neond-metrics");
+        let connect_future = config.connect(tokio_postgres::NoTls);
         let (client, connection) = match tokio::time::timeout(SQL_TIMEOUT, connect_future).await {
             Ok(Ok(pair)) => pair,
             Ok(Err(error)) => {
@@ -453,13 +450,13 @@ impl MetricService {
         let mut clients = self.pg_clients.lock().await;
         let reusable = clients
             .get(&target.branch_id)
-            .is_some_and(|(port, client)| *port == target.pg_port && !client.is_closed());
+            .is_some_and(|(port, client)| *port == target.admin_connection.port && !client.is_closed());
         if !reusable {
             clients.remove(&target.branch_id);
             let Some(client) = self.connect_pg(target).await else {
                 return Vec::new();
             };
-            clients.insert(target.branch_id, (target.pg_port, client));
+            clients.insert(target.branch_id, (target.admin_connection.port, client));
         }
         let Some((_, client)) = clients.get(&target.branch_id) else {
             return Vec::new();

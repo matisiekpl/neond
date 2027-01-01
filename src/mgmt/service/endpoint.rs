@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::mgmt::compute::admin::AdminConnection;
 use crate::mgmt::compute::settings::ComputeSettings;
 use crate::mgmt::compute::{ComputeEndpoint, ComputeEndpointInfo, ComputeEndpointStatus};
 use crate::mgmt::dto::config::Config;
@@ -116,7 +117,7 @@ impl EndpointService {
         })?;
 
         let launched_port = endpoint.get_port();
-        self.drop_health_check_table(launched_port);
+        self.drop_health_check_table(endpoint.get_admin_connection());
 
         if branch.port != Some(launched_port as i32) {
             if let Err(e) = self
@@ -350,6 +351,7 @@ impl EndpointService {
                 status: e.get_status(),
                 port: e.get_port(),
                 pooler_port: e.get_pooler_port(),
+                admin_connection: e.get_admin_connection(),
             })
     }
 
@@ -482,7 +484,7 @@ impl EndpointService {
             match endpoint.launch() {
                 Ok(()) => {
                     let launched_port = endpoint.get_port();
-                    self.drop_health_check_table(launched_port);
+                    self.drop_health_check_table(endpoint.get_admin_connection());
 
                     if branch.port != Some(launched_port as i32) {
                         if let Err(e) = self
@@ -611,14 +613,14 @@ impl EndpointService {
             .filter_map(|(branch_id, endpoint)| {
                 let pid = endpoint.get_pid()?;
                 let metrics_port = endpoint.get_metrics_port()?;
-                let pg_port = endpoint.get_port();
-                if pg_port == 0 {
+                let admin_connection = endpoint.get_admin_connection();
+                if admin_connection.port == 0 {
                     return None;
                 }
                 Some(MetricTarget {
                     branch_id: *branch_id,
                     pid,
-                    pg_port,
+                    admin_connection,
                     metrics_port,
                 })
             })
@@ -638,11 +640,11 @@ impl EndpointService {
         Ok(())
     }
 
-    fn drop_health_check_table(&self, port: u16) {
+    fn drop_health_check_table(&self, admin_connection: AdminConnection) {
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            match super::sql::run_sql(port, "DROP TABLE IF EXISTS public.health_check").await {
-                Ok(_) => tracing::info!("Dropped health_check table on port {}", port),
+            match super::sql::run_sql(&admin_connection, "DROP TABLE IF EXISTS public.health_check").await {
+                Ok(_) => tracing::info!("Dropped health_check table on port {}", admin_connection.port),
                 Err(error) => tracing::warn!("Failed to drop health_check table: {}", error),
             }
         });

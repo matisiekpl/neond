@@ -17,6 +17,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::mgmt::compute::ComputeEndpointStatus;
+use crate::mgmt::compute::admin::AdminConnection;
 use crate::mgmt::dto::config::Config;
 use crate::mgmt::dto::error::{AppError, Result};
 use crate::mgmt::dto::export_branch_request::{ExportBranchRequest, ExportFormat};
@@ -629,10 +630,10 @@ impl ExportRun {
         let pg_dump_version = self.pg_dump_version().await?;
         self.update(|status| status.pg_dump_version = Some(pg_dump_version.clone()));
 
-        let port = self.ensure_compute().await?;
+        let admin_connection = self.ensure_compute().await?;
         self.check_interrupted()?;
 
-        let plan = self.interruptible(self.inspect_database(port)).await?;
+        let plan = self.interruptible(self.inspect_database(&admin_connection)).await?;
         self.log(
             format!(
                 "{} tables to dump, {} bytes in total",
@@ -649,7 +650,7 @@ impl ExportRun {
         self.check_disk_space(plan.total_bytes)?;
 
         self.update(|status| status.state = ExportState::Dumping);
-        self.dump(port, &plan).await
+        self.dump(&admin_connection, &plan).await
     }
 
     async fn pg_dump_version(&self) -> std::result::Result<String, ExportError> {
@@ -674,12 +675,12 @@ impl ExportRun {
         Ok(parse_pg_dump_version(&String::from_utf8_lossy(&output.stdout)))
     }
 
-    async fn ensure_compute(&self) -> std::result::Result<u16, ExportError> {
+    async fn ensure_compute(&self) -> std::result::Result<AdminConnection, ExportError> {
         let deadline = Instant::now() + COMPUTE_READY_TIMEOUT;
         loop {
             match self.endpoint_service.get_endpoint_info(self.branch_id).await {
                 Some(info) if info.status == ComputeEndpointStatus::Running => {
-                    return Ok(info.port);
+                    return Ok(info.admin_connection);
                 }
                 Some(info)
                     if matches!(
@@ -698,7 +699,7 @@ impl ExportRun {
                         )
                         .await
                     {
-                        Ok(endpoint) => return Ok(endpoint.port),
+                        Ok(_) => continue,
                         Err(AppError::Conflict(_)) => {}
                         Err(error) => {
                             return Err(ExportError::Failed(format!(
@@ -718,8 +719,11 @@ impl ExportRun {
         }
     }
 
-    async fn inspect_database(&self, port: u16) -> std::result::Result<DumpPlan, ExportError> {
-        let admin = connect(port, "postgres").await?;
+    async fn inspect_database(
+        &self,
+        admin_connection: &AdminConnection,
+    ) -> std::result::Result<DumpPlan, ExportError> {
+        let admin = connect(admin_connection, "postgres").await?;
         let database = admin
             .query_opt(
                 "SELECT datallowconn, datistemplate FROM pg_database WHERE datname = $1",
@@ -747,7 +751,7 @@ impl ExportRun {
         }
         drop(admin);
 
-        let client = connect(port, &self.database).await?;
+        let client = connect(admin_connection, &self.database).await?;
         let rows = client
             .query(TABLE_SIZES_SQL, &[])
             .await
@@ -800,7 +804,11 @@ impl ExportRun {
         Ok(())
     }
 
-    async fn dump(&self, port: u16, plan: &DumpPlan) -> std::result::Result<u64, ExportError> {
+    async fn dump(
+        &self,
+        admin_connection: &AdminConnection,
+        plan: &DumpPlan,
+    ) -> std::result::Result<u64, ExportError> {
         let file = self.create_file().await?;
 
         let mut command = Command::new(&self.pg_dump);
@@ -809,11 +817,10 @@ impl ExportRun {
             .env("LD_LIBRARY_PATH", &self.pg_lib)
             .env("DYLD_LIBRARY_PATH", &self.pg_lib)
             .env("LC_ALL", "C")
-            .env("PGHOST", "127.0.0.1")
-            .env("PGPORT", port.to_string())
+            .env("PGHOST", &admin_connection.socket_directory)
+            .env("PGPORT", admin_connection.port.to_string())
             .env("PGUSER", "cloud_admin")
             .env("PGDATABASE", &self.database)
-            .env("PGSSLMODE", "disable")
             .env("PGAPPNAME", "neond-export")
             .env("PGCONNECT_TIMEOUT", "30")
             .arg("--verbose")
@@ -1054,13 +1061,12 @@ impl ExportRun {
     }
 }
 
-async fn connect(port: u16, database: &str) -> std::result::Result<tokio_postgres::Client, ExportError> {
-    let mut config = tokio_postgres::Config::new();
+async fn connect(
+    admin_connection: &AdminConnection,
+    database: &str,
+) -> std::result::Result<tokio_postgres::Client, ExportError> {
+    let mut config = admin_connection.config(database);
     config
-        .host("127.0.0.1")
-        .port(port)
-        .user("cloud_admin")
-        .dbname(database)
         .application_name("neond-export")
         .connect_timeout(Duration::from_secs(30));
     let (client, connection) = config

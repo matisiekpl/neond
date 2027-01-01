@@ -8,6 +8,7 @@ use neon_utils::lsn::Lsn;
 use neon_utils::shard::TenantShardId;
 use tokio_postgres::SimpleQueryMessage;
 
+use crate::mgmt::compute::admin::AdminConnection;
 use crate::mgmt::compute::{ComputeEndpoint, ComputeEndpointStatus};
 use crate::mgmt::compute::settings::DEFAULT_SHARED_BUFFERS_MB;
 use crate::mgmt::dto::config::Config;
@@ -119,16 +120,21 @@ impl SqlService {
 
         if let Some(info) = &existing {
             if info.status == ComputeEndpointStatus::Running {
-                return run_sql(info.port, &sql).await;
+                return run_sql(&info.admin_connection, &sql).await;
             }
         }
 
-        let started = self
-            .endpoint_service
+        self.endpoint_service
             .start(user_id, organization_id, project_id, branch_id)
             .await?;
 
-        run_sql(started.port, &sql).await
+        let started = self
+            .endpoint_service
+            .get_endpoint_info(branch_id)
+            .await
+            .ok_or(AppError::NotFound)?;
+
+        run_sql(&started.admin_connection, &sql).await
     }
 
     async fn execute_ephemeral(
@@ -210,8 +216,7 @@ impl SqlService {
             reason: error.to_string(),
         })?;
 
-        let port = endpoint.get_port();
-        let sql_result = run_sql(port, &sql).await;
+        let sql_result = run_sql(&endpoint.get_admin_connection(), &sql).await;
 
         if let Err(e) = endpoint.shutdown().await {
             tracing::warn!("Failed to shutdown ephemeral compute endpoint: {}", e);
@@ -254,11 +259,10 @@ impl SqlService {
     }
 }
 
-pub(crate) async fn run_sql(port: u16, sql: &str) -> Result<ExecuteSqlResponse> {
-    let connection_string =
-        format!("host=127.0.0.1 port={port} user=cloud_admin dbname=postgres");
-
-    let (client, connection) = tokio_postgres::connect(&connection_string, tokio_postgres::NoTls)
+pub(crate) async fn run_sql(admin_connection: &AdminConnection, sql: &str) -> Result<ExecuteSqlResponse> {
+    let (client, connection) = admin_connection
+        .config("postgres")
+        .connect(tokio_postgres::NoTls)
         .await
         .map_err(|error| AppError::SqlExecutionFailed {
             reason: format!("Failed to connect to compute endpoint: {error}"),
