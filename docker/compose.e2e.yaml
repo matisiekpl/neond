@@ -6,6 +6,7 @@ services:
       PORT: 3000
       SERVER_SECRET: "e2e-secret"
       PG_PROXY_PORT: "5443"
+      PG_HOSTNAME: e2e.neond.test
       PORT_RANGE: 50100-50120
     ports:
       - "3100:3000"
